@@ -158,6 +158,30 @@ assert "_GIT_BRANCH=main $src --csv-output-by-branch | sed 1d" \
     "Ann <ann@example.org>,0,0%,0,0%,0,0%,1,100%,0,0%"
 
 ################################################################################
+# Commits which change only the excluded files are not in the graphs
+################################################################################
+new_repo pathspec
+mkdir vendor
+commit "Ann" "ann@example.org" "2024-01-10T10:00:00Z" "init"
+echo "1" > vendor/lib.txt && git add vendor
+commit "Bob" "bob@example.org" "2025-03-11T11:00:00Z" "only vendor" 0
+echo "2" > vendor/lib.txt && git add vendor
+commit "Bob" "bob@example.org" "2025-04-10T12:00:00Z" "both"
+
+exclude="_GIT_PATHSPEC=':!vendor'"
+assert "$exclude $src --commits-by-month </dev/null | bars" "Jan=1 Apr=1"
+assert "$exclude $src --commits-by-year </dev/null | bars" "2024=1 2025=1"
+assert "$exclude $src --commits-by-weekday </dev/null | bars" "Wed=1 Thu=1"
+assert "$exclude $src --commits-by-hour </dev/null | bars" "10=1 12=1"
+assert "$exclude _GIT_AUTHOR=Bob $src --commits-by-author-by-weekday </dev/null | bars" "Thu=1"
+assert "$exclude _GIT_AUTHOR=Bob $src --commits-by-author-by-hour </dev/null | bars" "12=1"
+
+# A directory can be the only one in the graphs, all commits are there by default
+assert "_GIT_PATHSPEC=vendor $src --commits-by-year </dev/null | bars" "2025=2"
+assert "$src --commits-by-month </dev/null | bars" "Jan=1 Mar=1 Apr=1"
+assert "$src --commits-by-year </dev/null | bars" "2024=1 2025=2"
+
+################################################################################
 # Repositories from somebody else. Their content must not run commands, become
 # an option of git or change files outside of the output.
 ################################################################################
