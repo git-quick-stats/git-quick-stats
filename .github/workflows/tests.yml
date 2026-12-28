@@ -1,0 +1,48 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: make test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      # Show the result of both systems, even if one of them fails
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # There is no terminal on the runners, but tput needs to know its type
+      TERM: xterm-256color
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The tests read the history of this repository
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Provides GNU date as gdate, the date from macOS stays the default one
+      - name: Install coreutils
+        if: runner.os == 'macOS'
+        run: brew install coreutils
+
+      - name: Show versions
+        run: |
+          bash --version | head -n 1
+          git --version
+          uname -a
+
+      - name: Run tests
+        run: make test

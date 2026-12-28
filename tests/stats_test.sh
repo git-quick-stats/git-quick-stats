@@ -54,6 +54,11 @@ stats_of() {
         found && /commits:|insertions:|deletions:|files:/ { printf "%s%s", sep, $2; sep = " " }'
 }
 
+# authors: prints names of the authors from -T in the order of the output
+authors() {
+    awk '/^\t .* <.*>:$/ { sub(/^\t /, ""); sub(/ <.*/, ""); printf "%s%s", sep, $0; sep = " " }'
+}
+
 ################################################################################
 # Repository with a fixed history: 2 commits in January, 1 in March, 1 in May
 # and 1 in August. The messages contain texts that look like stats and dates.
@@ -95,8 +100,8 @@ assert "_GIT_LOG_OPTIONS=-p $src --detailed-git-stats | stats_of 'total'" "5 31 
 assert "_GIT_SINCE='2030-01-01' _GIT_UNTIL='2030-01-02' $src --detailed-git-stats | grep -c ':$'" "2"
 
 # The sort option applies to the numbers
-assert "_GIT_SORT_BY=insertions-desc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Joann Bot Bob, Jr."
-assert "_GIT_SORT_BY=name-asc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Bob, Jr. Bot Joann"
+assert "_GIT_SORT_BY=insertions-desc $src --detailed-git-stats | authors" "Ann Joann Bot Bob, Jr."
+assert "_GIT_SORT_BY=name-asc $src --detailed-git-stats | authors" "Ann Bob, Jr. Bot Joann"
 
 # The ignored authors are matched by name and email, not by numbers and dates
 assert "_GIT_IGNORE_AUTHORS=Bot $src --detailed-git-stats | stats_of 'total'" "4 27 0 4"
