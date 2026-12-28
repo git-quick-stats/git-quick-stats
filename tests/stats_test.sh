@@ -54,6 +54,11 @@ stats_of() {
         found && /commits:|insertions:|deletions:|files:/ { printf "%s%s", sep, $2; sep = " " }'
 }
 
+# authors: prints names of the authors from -T in the order of the output
+authors() {
+    awk '/^\t .* <.*>:$/ { sub(/^\t /, ""); sub(/ <.*/, ""); printf "%s%s", sep, $0; sep = " " }'
+}
+
 ################################################################################
 # Repository with a fixed history: 2 commits in January, 1 in March, 1 in May
 # and 1 in August. The messages contain texts that look like stats and dates.
@@ -95,8 +100,8 @@ assert "_GIT_LOG_OPTIONS=-p $src --detailed-git-stats | stats_of 'total'" "5 31 
 assert "_GIT_SINCE='2030-01-01' _GIT_UNTIL='2030-01-02' $src --detailed-git-stats | grep -c ':$'" "2"
 
 # The sort option applies to the numbers
-assert "_GIT_SORT_BY=insertions-desc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Joann Bot Bob, Jr."
-assert "_GIT_SORT_BY=name-asc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Bob, Jr. Bot Joann"
+assert "_GIT_SORT_BY=insertions-desc $src --detailed-git-stats | authors" "Ann Joann Bot Bob, Jr."
+assert "_GIT_SORT_BY=name-asc $src --detailed-git-stats | authors" "Ann Bob, Jr. Bot Joann"
 
 # The ignored authors are matched by name and email, not by numbers and dates
 assert "_GIT_IGNORE_AUTHORS=Bot $src --detailed-git-stats | stats_of 'total'" "4 27 0 4"
@@ -151,6 +156,76 @@ GIT_AUTHOR_DATE="2024-01-10T10:00:00Z" GIT_COMMITTER_DATE="2024-01-10T10:00:00Z"
     git commit -q --allow-empty -m "init"
 assert "_GIT_BRANCH=main $src --csv-output-by-branch | sed 1d" \
     "Ann <ann@example.org>,0,0%,0,0%,0,0%,1,100%,0,0%"
+
+################################################################################
+# Repositories from somebody else. Their content must not run commands, become
+# an option of git or change files outside of the output.
+################################################################################
+new_repo untrusted-content
+echo '";touch${IFS}executed;"' > content.txt
+echo "text" > '$(touch${IFS}executed)'
+git add .
+commit "Eve" "eve@example.org" "2024-01-10T10:00:00Z" "init"
+
+# January 10 is Wednesday. The options add the content and the file names to
+# the log, they are neither executed nor counted.
+calendar="_GIT_AUTHOR=Eve $src --commits-calendar-by-author | grep -F '░'"
+calendar_expected="Wed   ░░░ ... ... ... ... ... ... ... ... ... ... ...
+Legend: ... = 0   ░░░ = 1–9   ▒▒▒ = 10–19   ▓▓▓ = 20+ commits"
+for option in "" "-p --submodule=log" "--stat" "--name-only"; do
+    assert "_GIT_LOG_OPTIONS='$option' $calendar" "$calendar_expected"
+    assert_raises "test -e executed" 1
+    rm -f executed
+done
+
+# Git refuses to create these names, but it accepts them from a remote
+new_repo untrusted-refs
+commit "Ann" "ann@example.org" "2024-01-10T10:00:00Z" "init"
+git tag main
+commit "Eve" "eve@example.org" "2024-02-10T10:00:00Z" "second"
+git update-ref "refs/tags/--output=victim" HEAD
+git update-ref "refs/heads/--output=victim" HEAD
+echo "original" > victim
+
+assert "_GIT_TAG=--output=victim $src --new-contributors-since-tag | sed 1,2d" "eve@example.org"
+assert "cat victim" "original"
+assert "_GIT_BRANCH=--output=victim $src --csv-output-by-branch | wc -l | tr -d ' '" "3"
+assert "cat victim" "original"
+assert "_GIT_BRANCH=--output=victim $src --git-stats-by-branch | stats_of 'total'" "2 2 0 2"
+assert "cat victim" "original"
+
+# An option is not a tag
+assert "_GIT_TAG=--all $src --new-contributors-since-tag" "Error: Tag '--all' does not exist."
+assert_raises "_GIT_TAG=--all $src --new-contributors-since-tag" 1
+
+# There is a tag with the same name on the first commit
+assert "_GIT_BRANCH=main $src --git-stats-by-branch | stats_of 'total'" "2 2 0 2"
+
+# The encoding and the refs are escaped like the rest of JSON
+new_repo untrusted-json
+git config i18n.commitEncoding 'x", "commit": "forged'
+commit "Eve" "eve@example.org" "2024-01-10T10:00:00Z" "init"
+git tag 'v"1'
+mkdir "$tmp/json"
+json="$src --json-output <<< '$tmp/json'"
+assert_success "$json"
+# The conversion to JSON depends on GNU sed
+if sed --version >/dev/null 2>&1; then
+    assert "grep '\"encoding\"' '$tmp/json/output.json'" '  "encoding": "x\\", \\"commit\\": \\"forged",'
+    assert "grep '\"refs\"' '$tmp/json/output.json'" '  "refs": "HEAD -> main, tag: v\\"1",'
+fi
+
+# An existing file is replaced, but not a file behind a link
+echo "old" > "$tmp/json/output.json"
+assert_success "$json"
+assert "head -n 1 '$tmp/json/output.json'" "["
+echo "original" > "$tmp/victim"
+ln -sf ../victim "$tmp/json/output.json"
+assert_raises "$json" 1
+assert "cat '$tmp/victim'" "original"
+# The menu stays open after the error
+assert_success "printf '%s\\n' 7 '$tmp/json' '' | $src"
+assert "cat '$tmp/victim'" "original"
 
 ################################################################################
 # My daily stats. The dates have to be relative to the current day.
