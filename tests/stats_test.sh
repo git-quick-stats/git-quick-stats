@@ -298,6 +298,46 @@ if git init -q --object-format=sha256 "$tmp/sha256" 2>/dev/null; then
 fi
 
 ################################################################################
+# Control characters. A name or a message from somebody else must not control the
+# terminal or add a row to CSV, there is ? instead of them.
+################################################################################
+new_repo control-characters
+esc=$'\033'
+c1=$'\302\233' # the same as ESC [ in terminals with UTF-8
+printf '%s\n' "a b ${esc}[2J" "${esc}[2J" > content.txt
+git add content.txt
+commit "Eve${esc}[2J ${c1}2J" "eve@example.org" "${today}T00:00:00Z" "raw ${esc}]0;title"$'\a'" ${c1}2J"
+commit 'Lit\033[2J\nEve' "lit@example.org" "${today}T00:00:00Z" 'text \033]0;title\007'
+commit "=1+1"$'\r'"Bob ° Žluť" "bob@example.org" "${today}T00:00:00Z" "last"
+git tag v1
+
+# control_characters: prints how many control characters are in the input
+control_characters() {
+    LC_ALL=C sed $'s/\302[\200-\237]/\001/g' | tr -cd '\001-\010\013-\037\177' | wc -c | tr -d ' '
+}
+assert "git log --format='%an %s' | control_characters" "6"
+
+settings="_GIT_BRANCH=main _GIT_TAG=v1 _GIT_AUTHOR=\"Eve\$esc\""
+for option in -T -R -c -L -S -V -b -D -C -n -N -a -d -m -Y -w -W -o -A -z -Z -k -r; do
+    assert "$settings $src $option | control_characters" "0" "2024-01-01"
+done
+# The user can add the content of the files or colors to the log
+for option in -T -c -S -V -b -C -n -a -d -z -r; do
+    assert "_GIT_LOG_OPTIONS='-p --color' $settings $src $option | control_characters" "0" "2024-01-01"
+done
+
+# Everything else is printed as it is, a backslash has no special meaning
+assert "$src --contributors | sed 1,2d | cut -f2" "=1+1?Bob ° Žluť\nEve?[2J ?2J\nLit\\\\033[2J\\\\nEve"
+assert "$src --changelogs | sed -n '/ \* /p' | sort" " * last (=1+1?Bob ° Žluť)
+ * raw ?]0;title? ?2J (Eve?[2J ?2J)
+ * text \\\\033]0;title\\\\007 (Lit\\\\033[2J\\\\nEve)"
+assert "$src --my-daily-stats | grep -cF 'Lit\\033[2J\\nEve'" "1"
+assert "_GIT_AUTHOR='Lit\\\\' $src --changelogs-by-author | head -n 1" "Git changelogs for author 'Lit\\\\\\\\':"
+assert "$settings $src --csv-output-by-branch | sed 1d | cut -d, -f1" "=1+1?Bob ° Žluť <bob@example.org>
+Eve?[2J ?2J <eve@example.org>
+Lit\\\\033[2J\\\\nEve <lit@example.org>"
+
+################################################################################
 # Heatmap: N commits in the Nth hour of yesterday have the color from the legend
 ################################################################################
 new_repo heatmap
