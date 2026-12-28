@@ -143,6 +143,18 @@ LIST OPTIONS
     -Z, --commits-by-author-by-timezone
         displays a list of commits per timezone by author
 
+LINE CHANGES OPTIONS
+    -l, --lines-per-day
+        displays a graph of changed lines per day
+    -M, --lines-by-month
+        displays a graph of changed lines per month
+    -y, --lines-by-year
+        displays a graph of changed lines per year
+    -e, --lines-by-weekday
+        displays a graph of changed lines per weekday
+    -O, --lines-by-hour
+        displays a graph of changed lines per hour
+
 CALENDAR OPTIONS
     -k, --commits-calendar-by-author
         shows a calendar heatmap of commits per day-of-week per month for a given author
@@ -224,7 +236,7 @@ export _GIT_BRANCH="master"
 
 ### Ignore authors
 
-You can set the variable `_GIT_IGNORE_AUTHORS` to filter out specific authors. It will affect the "All contributors", ""Suggested code reviewers" and "New contributors" options.
+You can set the variable `_GIT_IGNORE_AUTHORS` to filter out specific authors. It will affect the "Changed lines", "All contributors", ""Suggested code reviewers" and "New contributors" options.
 
 ```bash
 export _GIT_IGNORE_AUTHORS="(author@examle.com|username)"

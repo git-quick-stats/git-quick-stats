@@ -142,6 +142,40 @@ git tag v1 "$(git rev-list --reverse HEAD | sed -n 4p)"
 assert "_GIT_TAG=v1 $src --new-contributors-since-tag | sed 1,2d" "ann@example.org"
 
 ################################################################################
+# Changed lines
+################################################################################
+# The same commits as above add 1, 2, 4, 8 and 16 lines
+assert "$src --lines-per-day </dev/null | bars" "2024-01-10=1 2024-03-11=2 2024-05-12=4 2024-08-13=8 2025-01-15=16"
+assert "$src --lines-by-month </dev/null | bars" "Jan=17 Mar=2 May=4 Aug=8"
+assert "$src --lines-by-year </dev/null | bars" "2024=15 2025=16"
+assert "$src --lines-by-weekday </dev/null | bars" "Mon=2 Tue=8 Wed=17 Sun=4"
+assert "$src --lines-by-hour </dev/null | bars" "10=1 11=2 12=4 13=8 14=16"
+
+# Months without a change are present, a period without commits has no rows
+assert "$src --lines-by-month </dev/null | grep -c '|'" "12"
+assert "_GIT_SINCE='2030-01-01' _GIT_UNTIL='2030-01-02' $src --lines-by-month </dev/null | grep -c '|'" "0"
+
+# The submenu shows more graphs in a row, then it goes back to the main menu
+assert "printf '26\n2\n3\n\n\n' | $src | bars" "Jan=17 Mar=2 May=4 Aug=8 2024=15 2025=16"
+assert "printf '26\n9\n\n\n' | $src | grep -c 'Pick an option from the menu'" "1"
+assert "printf '26\n1\n\n\n' | $src | grep -c 'press Enter to exit'" "2"
+
+# The settings of the user apply
+assert "_GIT_LOG_OPTIONS=-p $src --lines-by-year </dev/null | bars" "2024=15 2025=16"
+assert "_GIT_IGNORE_AUTHORS=Bot $src --lines-by-month </dev/null | bars" "Jan=17 Mar=2 Aug=8"
+assert "_GIT_PATHSPEC=':!file.txt' $src --lines-by-month </dev/null | grep -c '|'" "0"
+
+# Deletions are counted too, and a patch can contain a text that looks like stats
+new_repo changed-lines
+printf 'a\n9 files changed, 500 insertions(+)\nb\n' > file.txt
+commit "Ann" "ann@example.org" "2024-01-10T10:00:00Z" "init" 0
+printf 'c\n9 files changed, 500 insertions(+)\n' > file.txt
+commit "Ann" "ann@example.org" "2024-02-10T10:00:00Z" "change" 0
+assert "_GIT_LOG_OPTIONS=-p $src --lines-by-month </dev/null | bars" "Jan=3 Feb=3"
+# This option adds the same line of stats once more
+assert "_GIT_LOG_OPTIONS=--stat $src --lines-by-month </dev/null | bars" "Jan=3 Feb=3"
+
+################################################################################
 # Unusual authors and commits
 ################################################################################
 new_repo unusual
