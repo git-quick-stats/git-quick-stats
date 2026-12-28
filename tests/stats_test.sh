@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+
+# Verify the numbers in the stats, not only that the commands run. The tests
+# create their own repositories with fixed authors and dates in a temporary
+# directory, so the result does not depend on the history of this repository.
+
+top="$(cd "$(dirname "$0")/.." && pwd -P)"
+src="${QUICK_STATS:-$top/git-quick-stats}"
+
+. "$top/tests/assert.sh" -v
+
+# Do not let the user's environment change the results
+unset "${!_GIT_@}" _MENU_THEME
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export TZ=UTC LC_ALL=C TERM=xterm-256color
+
+tmp="$(mktemp -d)"
+trap 'status=$?; rm -rf "$tmp"; (exit $status); _assert_cleanup' EXIT
+
+if date --version >/dev/null 2>&1; then
+    gnu_date="$(command -v date)"
+else
+    gnu_date="$(command -v gdate)"
+fi
+
+# new_repo <name>: creates an empty repository and enters it
+new_repo() {
+    git init -q "$tmp/$1"
+    cd "$tmp/$1" || exit 1
+    git symbolic-ref HEAD refs/heads/main
+    git config user.name "Ann"
+    git config user.email "ann@example.org"
+}
+
+# commit <name> <email> <date> <message> [lines to add]
+commit() {
+    local i
+    for (( i = 0; i < ${5:-1}; i++ )); do echo "line" >> file.txt; done
+    git add file.txt
+    GIT_AUTHOR_NAME="$1" GIT_AUTHOR_EMAIL="$2" GIT_AUTHOR_DATE="$3" \
+    GIT_COMMITTER_NAME="$1" GIT_COMMITTER_EMAIL="$2" GIT_COMMITTER_DATE="$3" \
+        git commit -q --allow-empty -m "$4"
+}
+
+# bars: reads a bar graph, prints label=count of the rows which are not zero
+bars() {
+    awk -F'\t' '$4 ~ /^\|/ && $3 > 0 { printf "%s%s=%s", sep, $2, $3; sep = " " }'
+}
+
+# stats_of <author>: prints commits, insertions, deletions and files from -T
+stats_of() {
+    awk -v author="$1" '
+        /^\t [^ ]/ { found = ($0 == "\t " author ":") }
+        found && /commits:|insertions:|deletions:|files:/ { printf "%s%s", sep, $2; sep = " " }'
+}
+
+################################################################################
+# Repository with a fixed history: 2 commits in January, 1 in March, 1 in May
+# and 1 in August. The messages contain texts that look like stats and dates.
+################################################################################
+new_repo fixed
+commit "Joann"    "joann@example.org" "2024-01-10T10:00:00Z" "init"
+commit "Bob, Jr." "bob@example.org"   "2024-03-11T11:00:00Z" "Meeting on Fri Feb 9 05:30 at 7 06:45" 2
+commit "Bot"      "bot@example.org"   "2024-05-12T12:00:00Z" "bump" 4
+commit "Joann"    "joann@example.org" "2024-08-13T13:00:00Z" "squash
+
+ 7 files changed, 100000 insertions(+), 5 deletions(-)
+7 files changed, 100000 insertions(+), 5 deletions(-)" 8
+commit "Ann"      "ann@example.org"   "2025-01-15T14:00:00Z" "first of Ann" 16
+
+# The graphs work without a terminal and ignore the commit messages
+assert "$src --commits-by-month </dev/null | bars" "Jan=2 Mar=1 May=1 Aug=1"
+assert "$src --commits-by-weekday </dev/null | bars" "Mon=1 Tue=1 Wed=2 Sun=1"
+assert "$src --commits-by-hour </dev/null | bars" "10=1 11=1 12=1 13=1 14=1"
+assert "_GIT_AUTHOR=Bot $src --commits-by-author-by-weekday </dev/null | bars" "Sun=1"
+assert "_GIT_AUTHOR=Bot $src --commits-by-author-by-hour </dev/null | bars" "12=1"
+
+# All the rows are present and in order, even if there are no commits
+assert "$src --commits-by-month </dev/null | awk -F'\t' '\$4 ~ /^\|/ { printf \$2 }'" "JanFebMarAprMayJunJulAugSepOctNovDec"
+assert "$src --commits-by-weekday </dev/null | awk -F'\t' '\$4 ~ /^\|/ { printf \$2 }'" "MonTueWedThuFriSatSun"
+assert "$src --commits-by-hour </dev/null | grep -c '|'" "24"
+
+# Both limits apply if they are in the same year
+in_2024="_GIT_SINCE='2024-02-01 00:00:00' _GIT_UNTIL='2024-06-01 00:00:00'"
+assert "$in_2024 $src --commits-by-year | bars" "2024=2"
+assert "_GIT_SINCE='2024-02-01 00:00:00' _GIT_UNTIL='2025-01-01 00:00:00' $src --commits-by-year | bars" "2024=3"
+assert "_GIT_UNTIL='2025-12-31 00:00:00' $src --commits-by-year | bars" "2024=4 2025=1"
+
+# Stats in a commit message are not counted
+assert "$src --detailed-git-stats | stats_of 'Joann <joann@example.org>'" "2 9 0 2"
+assert "$src --detailed-git-stats | stats_of 'total'" "5 31 0 5"
+assert "_GIT_LOG_OPTIONS=-p $src --detailed-git-stats | stats_of 'total'" "5 31 0 5"
+
+# A period without commits has no authors
+assert "_GIT_SINCE='2030-01-01' _GIT_UNTIL='2030-01-02' $src --detailed-git-stats | grep -c ':$'" "2"
+
+# The sort option applies to the numbers
+assert "_GIT_SORT_BY=insertions-desc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Joann Bot Bob, Jr."
+assert "_GIT_SORT_BY=name-asc $src --detailed-git-stats | sed -n 's/^\t \(.*\) <.*/\1/p' | paste -sd' ' -" "Ann Bob, Jr. Bot Joann"
+
+# The ignored authors are matched by name and email, not by numbers and dates
+assert "_GIT_IGNORE_AUTHORS=Bot $src --detailed-git-stats | stats_of 'total'" "4 27 0 4"
+assert "_GIT_IGNORE_AUTHORS='(Jan|2024|bob@)' $src --detailed-git-stats | stats_of 'total'" "4 29 0 4"
+
+################################################################################
+# CSV
+################################################################################
+csv_header="author,insertions,insertions_per,deletions,deletions_per,files,files_per,commits,commits_per,lines_changed,lines_changed_per"
+
+assert "_GIT_BRANCH=main $src --csv-output-by-branch" "$csv_header
+Ann <ann@example.org>,16,52%,0,0%,1,20%,1,20%,16,52%
+\"Bob, Jr. <bob@example.org>\",2,6%,0,0%,1,20%,1,20%,2,6%
+Bot <bot@example.org>,4,13%,0,0%,1,20%,1,20%,4,13%
+Joann <joann@example.org>,9,29%,0,0%,2,40%,2,40%,9,29%"
+
+# Commits of an ignored author are not assigned to somebody else
+assert "_GIT_IGNORE_AUTHORS=Bot _GIT_BRANCH=main $src --csv-output-by-branch" "$csv_header
+Ann <ann@example.org>,16,59%,0,0%,1,25%,1,25%,16,59%
+\"Bob, Jr. <bob@example.org>\",2,7%,0,0%,1,25%,1,25%,2,7%
+Joann <joann@example.org>,9,33%,0,0%,2,50%,2,50%,9,33%"
+
+# A branch that does not exist is an error, there are no stats of another branch
+assert "_GIT_BRANCH=nope $src --csv-output-by-branch" ""
+assert "_GIT_BRANCH=nope $src --csv-output-by-branch 2>&1" "Branch nope does not exist."
+assert_raises "_GIT_BRANCH=nope $src --csv-output-by-branch" 1
+
+################################################################################
+# New contributors
+################################################################################
+# ann@example.org is a part of joann@example.org, who has older commits
+since="$src --new-contributors <<< 2024-04-01 | sed 1,2d"
+assert "$since" "ann@example.org\nbot@example.org"
+assert "_GIT_IGNORE_AUTHORS=Bot $since" "ann@example.org"
+assert "_GIT_IGNORE_AUTHORS='^17' $since" "ann@example.org\nbot@example.org"
+
+git tag v1 "$(git rev-list --reverse HEAD | sed -n 4p)"
+assert "_GIT_TAG=v1 $src --new-contributors-since-tag | sed 1,2d" "ann@example.org"
+
+################################################################################
+# Unusual authors and commits
+################################################################################
+new_repo unusual
+commit 'Joe "JJ" | ACME' "joe@example.org" "2024-01-10T10:00:00Z" "init" 3
+assert "$src --detailed-git-stats | stats_of 'Joe \"JJ\" | ACME <joe@example.org>'" "1 3 0 1"
+assert "_GIT_BRANCH=main $src --csv-output-by-branch | sed 1d" \
+    '"Joe ""JJ"" | ACME <joe@example.org>",3,100%,0,0%,1,100%,1,100%,3,100%'
+
+# All the columns are present even if nothing has changed
+new_repo empty-commit
+GIT_AUTHOR_DATE="2024-01-10T10:00:00Z" GIT_COMMITTER_DATE="2024-01-10T10:00:00Z" \
+    git commit -q --allow-empty -m "init"
+assert "_GIT_BRANCH=main $src --csv-output-by-branch | sed 1d" \
+    "Ann <ann@example.org>,0,0%,0,0%,0,0%,1,100%,0,0%"
+
+################################################################################
+# My daily stats. The dates have to be relative to the current day.
+################################################################################
+today="$("$gnu_date" "+%Y-%m-%d")"
+yesterday="$("$gnu_date" -d "yesterday" "+%Y-%m-%d")"
+
+# daily_fixture: 1 old commit, 2 commits from yesterday and 3 from today, 1 of
+# which is from Ann
+daily_fixture() {
+    commit "Ann"   "ann@example.org"   "2024-01-10T10:00:00Z" "old"
+    commit "Ann"   "ann@example.org"   "${yesterday}T00:00:01Z" "yesterday"
+    commit "Ann"   "ann@example.org"   "${yesterday}T00:00:02Z" "yesterday"
+    commit "Joann" "joann@example.org" "${today}T00:00:00Z" "today"
+    commit "Joann" "joann@example.org" "${today}T00:00:00Z" "today"
+    commit "Ann"   "ann@example.org"   "${today}T00:00:00Z" "today" 5
+}
+my_commits="$src --my-daily-stats | awk '/commits:/ { print \$2; exit }'"
+my_insertions="$src --my-daily-stats | awk '/insertions:/ { print \$2; exit }'"
+comparison="$src --my-daily-stats | grep -A 1 'repo comparison' | tr -s '\t ' ' '"
+comparison_expected=" repo comparison ($yesterday -> $today):\n commits: 2 -> 3 (delta: 1)"
+
+new_repo daily
+daily_fixture
+assert "$my_commits" "1"
+assert "$my_insertions" "5"
+assert "$comparison" "$comparison_expected"
+
+# Special characters in the name are not a regular expression
+git config user.name "A.n"
+assert "$my_commits" "0"
+git config user.name "Ann"
+
+# macOS and FreeBSD have GNU date as gdate, their date does not know these options
+mkdir "$tmp/bsd"
+cat > "$tmp/bsd/date" <<SH
+#!/bin/sh
+for arg; do
+    case "\$arg" in --version|-d) echo "date: illegal option" >&2; exit 1;; esac
+done
+exec "$gnu_date" "\$@"
+SH
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$gnu_date" > "$tmp/bsd/gdate"
+chmod +x "$tmp/bsd/date" "$tmp/bsd/gdate"
+assert "PATH='$tmp/bsd:$PATH' $comparison" "$comparison_expected"
+assert "PATH='$tmp/bsd:$PATH' $src --my-daily-stats 2>&1 | grep -c 'illegal option'" "0"
+
+# Commit ids are longer in SHA-256 repositories
+if git init -q --object-format=sha256 "$tmp/sha256" 2>/dev/null; then
+    new_repo sha256
+    daily_fixture
+    assert "$comparison" "$comparison_expected"
+fi
+
+################################################################################
+# Heatmap: N commits in the Nth hour of yesterday have the color from the legend
+################################################################################
+new_repo heatmap
+midnight="$("$gnu_date" -d "$yesterday" +%s)"
+for hour in 1 2 3 4 5 6 7 8 9 10 11; do
+    for (( i = 0; i < hour; i++ )); do
+        printf 'commit refs/heads/main\ncommitter Ann <ann@example.org> %d +0000\ndata 1\nx\n' \
+            "$(( midnight + hour * 3600 + i ))"
+    done
+done | git fast-import --quiet
+
+# colors: prints the color code of each block, one per line
+colors() {
+    grep -o $'\e\\[[0-9;]*m *█' | tr -cd '0-9;\n'
+}
+heatmap="$(_GIT_DAYS=3 $src --commits-heatmap)"
+used="$(grep -F "| $yesterday |" <<< "$heatmap" | colors | paste -sd' ' -)"
+# The legend has a common color for 7-8 and for 9-10 commits
+legend="$(sed '1,/Legend/d' <<< "$heatmap" | colors | sed -e 7p -e 8p | paste -sd' ' -)"
+assert "wc -w <<< '$used' | tr -d ' '" "11"
+assert "echo '$used'" "$legend"
+
+assert_end

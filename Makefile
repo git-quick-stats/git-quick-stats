@@ -41,4 +41,5 @@ man:
 
 test:
 	tests/commands_test.sh
+	tests/stats_test.sh
 	@$(TASK_DONE)
