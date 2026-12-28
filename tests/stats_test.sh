@@ -227,6 +227,23 @@ assert "cat '$tmp/victim'" "original"
 assert_success "printf '%s\\n' 7 '$tmp/json' '' | $src"
 assert "cat '$tmp/victim'" "original"
 
+# The helpers in assert.sh get such names too, commands_test.sh runs them on the
+# history of this repository
+new_repo untrusted-author
+commit "x';touch executed;echo 'y" "eve@example.org" "2024-01-10T10:00:00Z" "init"
+author="git log --format=%an"
+assert_contains "$src --suggest-reviewers" "x';touch executed;echo 'y"
+assert_startswith "$author" "x';touch"
+assert_endswith "$author" ";echo 'y"
+assert_raises "test -e executed" 1
+commit "Conan O'Brien" "conan@example.org" "2024-01-11T10:00:00Z" "second"
+assert_contains "$src --suggest-reviewers" "Suggested code reviewers" "1 Conan O'Brien"
+
+# The helpers notice a wrong output. The subshell keeps the failures out of the
+# result of these tests.
+failures="(DEBUG=; tests_failed=0; assert_contains 'echo text' ex other; assert_startswith 'echo text' ext; assert_endswith 'echo text' tex; echo \$tests_failed)"
+assert "$failures" "3"
+
 ################################################################################
 # My daily stats. The dates have to be relative to the current day.
 ################################################################################
