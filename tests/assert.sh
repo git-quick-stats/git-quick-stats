@@ -137,32 +137,57 @@ assert_success() {
     assert_raises "$1" 0
 }
 
+# _assert_output <command> <output> <expectation> <check..>
+# Reports the result of the check. The check must not be a string for eval. The
+# output may contain names and messages from commits, they could run commands.
+_assert_output() {
+    local command="$1" output="$2" expectation="$3"
+    shift 3
+    (( tests_ran++ )) || :
+    [[ -z "$DISCOVERONLY" ]] || return 0
+    if "$@" > /dev/null 2>&1; then
+        [[ -z "$DEBUG" ]] || echo -n .
+        return
+    fi
+    _assert_fail "expected $expectation${_indent}got \"$output\"" "$command"
+}
+
+# checks for _assert_output: <output> <expected> [grep modifiers]
+_output_matches() { $GREP ${3:-} -- "$2" <<< "$1"; }
+_output_startswith() { [[ "$1" == "$2"* ]]; }
+_output_endswith() { [[ "$1" == *"$2" ]]; }
+
 # _assert_with_grep <grep modifiers> <command> <expected output...>
 _assert_with_grep() {
     local grep_modifier="$1"
+    local command="$2"
     local output="$($2)"
-    local exitcode=0
     shift 2
 
     while [ $# != 0 ]; do
-        assert_raises "echo '$output' | $GREP $grep_modifier '$1'" $exitcode || return 1
+        _assert_output "$command" "$output" "a match of \"$1\"" \
+            _output_matches "$output" "$1" "$grep_modifier"
         shift
     done
 }
 
 # assert_startswith <command> <expected start to stdout>
 assert_startswith() {
-	assert_success "[[ '$($1)' == '$2'* ]]"
+    local output="$($1)"
+    _assert_output "$1" "$output" "\"$2\" at the start" \
+        _output_startswith "$output" "$2"
 }
 
-# assert_endswith <command> <expected start to stdout>
+# assert_endswith <command> <expected end of stdout>
 assert_endswith() {
-	assert_success "[[ '$($1)' == *'$2' ]]"
+    local output="$($1)"
+    _assert_output "$1" "$output" "\"$2\" at the end" \
+        _output_endswith "$output" "$2"
 }
 
 # assert_contains <command> <expected output...>
 assert_contains() {
-	_assert_with_grep '-F' "$@"
+    _assert_with_grep '-F' "$@"
 }
 
 _assert_fail() {
