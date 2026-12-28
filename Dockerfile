@@ -1,7 +1,8 @@
 FROM alpine
 
-# Copy sources
-COPY . /app
+# Copy only the files to install. Everything that is copied stays in a layer of
+# the image, e.g. .git or files with passwords, even if a later step removes it.
+COPY Makefile git-quick-stats git-quick-stats.1 /app/
 
 # Install required packages & build git-quick-stats
 RUN     apk add --no-cache bash git make ncurses coreutils util-linux \
