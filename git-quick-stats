@@ -139,18 +139,11 @@ function commitsCalendarByAuthor() {
 
     # Gather commit counts
     git -c log.showSignature=false log --use-mailmap $_merges \
-        --date=iso --author="$author" "$_since" "$_until" $_log_options \
-        --pretty='%ad' $_pathspec | awk -v date_cmd="$_DATE_CMD" '
-        {
-            split($0, a, " "); 
-            # a[1] = YYYY-MM-DD
-            split(a[1], date_fields, "-"); 
-            mon = date_fields[2] + 0;
-            cmd = date_cmd " -d \"" a[1] "\" +%u";
-            cmd | getline weekday;
-            close(cmd); 
-            # weekday: 1=Mon, ..., 7=Sun
-            count[weekday * 12 + mon]++;
+        --author="$author" "$_since" "$_until" $_log_options \
+        --date='format:%u %m' --pretty='%ad' $_pathspec | awk '
+        # weekday: 1=Mon, ..., 7=Sun. Skip patches and other extra output.
+        /^[1-7] [0-9][0-9]$/ {
+            count[$1 * 12 + $2]++;
         }
         END {
             # Output matrix
@@ -530,7 +523,9 @@ function authorStats() {
 
     # Use --shortstat so merge commits contribute insertion/deletion/file counts.
     # Leave the commit message out, it may contain a text that looks like stats.
-    git -c log.showSignature=false log ${_branch} --use-mailmap $_merges --shortstat --cc \
+    # Use the full ref, a name like --output=file would be an option of git and
+    # a tag would take precedence over a branch with the same name.
+    git -c log.showSignature=false log ${_branch:+"refs/heads/${_branch}"} --use-mailmap $_merges --shortstat --cc \
         --pretty="format:Author: %aN <%aE>%nDate:   %ad" \
         "$_since" "$_until" $_log_options $_pathspec |
     LC_ALL=C awk '
@@ -1123,11 +1118,18 @@ p'
 # OUTS: A JSON formatted file
 ################################################################################
 function jsonOutput() {
+    # The repository may contain a link to a file outside of it
+    if [[ -L "${json_path}/output.json" ]]; then
+        echo "Refusing to write through a symbolic link: ${json_path}/output.json" >&2
+        return 1
+    fi
     optionPicked "Output log saved to file at: ${json_path}/output.json"
     local propTag="__JSONPROP${RANDOM}__"
     git -c log.showSignature=false log --use-mailmap $_merges "$_since" "$_until" $_log_options \
         --pretty=format:'{%n  "commit": "%H",%n  "abbreviated_commit": "%h",%n  "tree": "%T",%n'\
-'  "abbreviated_tree": "%t",%n  "parent": "%P",%n  "abbreviated_parent": "%p",%n  "refs": "%D",%n  "encoding": "%e",%n'\
+'  "abbreviated_tree": "%t",%n  "parent": "%P",%n  "abbreviated_parent": "%p",%n'\
+"$propTag"'  refs%n%D%n'"$propTag"',%n'\
+"$propTag"'  encoding%n%e%n'"$propTag"',%n'\
 "$propTag"'  subject%n%s%n'"$propTag"',%n  "sanitized_subject_line": "%f",%n'\
 "$propTag"'  body%n%b%n'"$propTag"',%n'\
 "$propTag"'  commit_notes%n%N%n'"$propTag"',%n  "author": {%n'\
@@ -1205,12 +1207,13 @@ function newContributorsSinceTag() {
     local tag="${1:-}"
     [[ -z "$tag" ]] && { echo "Usage: newContributorsSinceTag <tag>"; return 1; }
 
-    if ! git rev-parse "$tag" >/dev/null 2>&1; then
+    local tagCommit
+    if ! tagCommit=$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}"); then
         echo "Error: Tag '$tag' does not exist."
         return 1
     fi
 
-    local tagDate=$(git log -n 1 --format='%ai' "$tag" | cut -d' ' -f1)
+    local tagDate=$(git log -n 1 --format='%ai' "$tagCommit" | cut -d' ' -f1)
     
     if [[ -z "$tagDate" ]]; then
         echo "Error: Could not determine date for tag '$tag'."
@@ -1540,7 +1543,7 @@ if [[ "$#" -eq 1 ]]; then
         -N|--new-contributors-since-tag)
             while [[ -z "${_tag}" ]]; do
                 read -r -p "Which tag? " _tag
-                if ! git rev-parse "${_tag}" >/dev/null 2>&1; then
+                if ! git rev-parse --verify --quiet "refs/tags/${_tag}^{commit}" >/dev/null 2>&1; then
                     echo "Error: Tag '${_tag}' does not exist."
                     _tag=""
                 fi
@@ -1631,7 +1634,7 @@ if [[ "$#" -eq 0 ]]; then
                        json_path=""
                    fi
                done
-               jsonOutput "${json_path}"; showMenu;;
+               jsonOutput "${json_path}" || true; showMenu;;
             8) branchTree; showMenu;;
             9) branchesByDate; showMenu;;
            10) contributors; showMenu;;
@@ -1645,7 +1648,7 @@ if [[ "$#" -eq 0 ]]; then
                newContributors "${newDate}"; showMenu;;
            12) while [[ -z "${_tag}" ]]; do
                    read -r -p "Which tag? " _tag
-                   if ! git rev-parse "${_tag}" >/dev/null 2>&1; then
+                   if ! git rev-parse --verify --quiet "refs/tags/${_tag}^{commit}" >/dev/null 2>&1; then
                        echo "Error: Tag '${_tag}' does not exist."
                        _tag=""
                    fi
