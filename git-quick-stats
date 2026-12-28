@@ -185,21 +185,21 @@ function commitsHeatmap() {
 
     color_for_count() {
         local n=$1
-        if (( n == 1 )); then
+        if (( n <= 1 )); then
             echo -n "${COLOR_BRIGHT_YELLOW}"
-        elif (( n < 2 )); then
+        elif (( n <= 2 )); then
             echo -n "${COLOR_GOLD}"
-        elif (( n < 3 )); then
+        elif (( n <= 3 )); then
             echo -n "${COLOR_ORANGE}"
-        elif (( n < 4 )); then
+        elif (( n <= 4 )); then
             echo -n "${COLOR_DARK_ORANGE}"
-        elif (( n < 5 )); then
+        elif (( n <= 5 )); then
             echo -n "${COLOR_RED_ORANGE}"
-        elif (( n < 6 )); then
+        elif (( n <= 6 )); then
             echo -n "${COLOR_RED}"
-        elif (( n < 8 )); then
+        elif (( n <= 8 )); then
             echo -n "${COLOR_DARK_RED}"
-        elif (( n < 10 )); then
+        elif (( n <= 10 )); then
             echo -n "${COLOR_DEEP_RED}"
         else
             echo -n "${COLOR_DARKEST_RED}"
@@ -499,6 +499,140 @@ filter_ignored_authors() {
 }
 
 ################################################################################
+# DESC: Drops the rows of ignored authors. Only the author column is matched, so
+#       the pattern cannot hit a number or a date in the rest of the row
+# ARGS: None. Reads tab separated rows with the author in the first column
+# OUTS: Rows of the authors who are not ignored
+################################################################################
+function filterIgnoredRows() {
+    local rows
+
+    if [[ -z "$_ignore_authors" ]]; then
+        cat
+        return
+    fi
+
+    rows=$(cat)
+    if [[ -n "$rows" ]]; then
+        LC_ALL=C awk -F'\t' 'NR == FNR { keep[$0] = 1; next } $1 in keep' \
+            <(echo "$rows" | cut -f1 | filter_ignored_authors) <(echo "$rows")
+    fi
+}
+
+################################################################################
+# DESC: Collects contribution stats per author, without the ignored authors
+# ARGS: $branch (optional): Existing branch to use instead of the current one
+# OUTS: Tab separated rows in no particular order: author, commits, insertions,
+#       deletions, lines changed, files, date of the first and the last commit
+################################################################################
+function authorStats() {
+    local _branch="${1:-}"
+
+    # Use --shortstat so merge commits contribute insertion/deletion/file counts.
+    # Leave the commit message out, it may contain a text that looks like stats.
+    git -c log.showSignature=false log ${_branch} --use-mailmap $_merges --shortstat --cc \
+        --pretty="format:Author: %aN <%aE>%nDate:   %ad" \
+        "$_since" "$_until" $_log_options $_pathspec |
+    LC_ALL=C awk '
+        /^Author: / {
+            author = substr($0, 9);
+            gsub(/\t/, " ", author);
+            commits[author] += 1;
+        }
+        /^Date: / {
+            current_date = substr($0, 9);
+            if (last[author] == "") { last[author] = current_date; }
+            first[author] = current_date;
+            # Each commit has one line of stats at most. It precedes the patch,
+            # which is there if the user asks for it in the git log options.
+            expect_stats = 1;
+        }
+        expect_stats && /^ [0-9]+ files? changed/ {
+            expect_stats = 0;
+            count = split($0, stats, ",");
+            for (i = 1; i <= count; i++) {
+                value = stats[i];
+                gsub(/[^0-9]/, "", value);
+
+                if (stats[i] ~ /changed/) {
+                    file[author] += value;
+                } else if (stats[i] ~ /insertion/) {
+                    more[author] += value;
+                } else if (stats[i] ~ /deletion/) {
+                    less[author] += value;
+                }
+            }
+        }
+        END {
+            for (author in commits) {
+                printf "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n",
+                    author, commits[author], more[author], less[author],
+                    more[author] + less[author], file[author],
+                    first[author], last[author];
+            }
+        }' | filterIgnoredRows
+}
+
+################################################################################
+# DESC: Lists emails of everyone whose first commit is not older than the cutoff,
+#       without the ignored authors
+# ARGS: $cutoff (required): UNIX timestamp
+# OUTS: Sorted list of emails
+################################################################################
+function contributorsSince() {
+    local cutoff="$1"
+
+    # The log goes from the oldest commit, so the first row is the first commit
+    git -c log.showSignature=false log --use-mailmap $_merges --reverse \
+        "$_since" "$_until" --format='%aN <%aE>%x09%aE%x09%at' $_log_options $_pathspec \
+        | LC_ALL=C awk -F'\t' 'NF == 3 && !($1 in seen) { seen[$1] = 1; print }' \
+        | filterIgnoredRows \
+        | LC_ALL=C awk -F'\t' -v cutoff="$cutoff" '
+            NF == 3 && !($2 in seen) {
+                seen[$2] = 1;
+                if ($3 + 0 >= cutoff + 0) { print $2; }
+            }' \
+        | sort
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph of commits grouped by a part of the date
+# ARGS: $format (required): Date format that selects the part, e.g. %H
+#       $labels (required): Space separated value:label pairs in display order
+#       $author (optional): Can focus on a single author. Default is all authors
+# OUTS: None
+################################################################################
+function commitsByDatePart() {
+    local format="$1"
+    local labels="$2"
+    local author="${3:-}"
+
+    # Do not use git shortlog. It reads stdin instead of the repository if there
+    # is no terminal, e.g. in cron or in CI.
+    git -c log.showSignature=false log --use-mailmap $_merges \
+        --date="format:${format}" --format='%ad' --author="${author}" \
+        "$_since" "$_until" $_log_options | awk -v labels="$labels" '
+        /^[0-9]+$/ {
+            count[$0]++;
+            total++;
+        }
+        END {
+            if (total == 0) { exit; }
+            rows = split(labels, pairs, " ");
+            for (row = 1; row <= rows; row++) {
+                split(pairs[row], pair, ":");
+                commits = count[pair[1]] + 0;
+                percent = ((commits / total) * 100) / 1.25;
+                s = "|";
+                for (i = 1; i <= percent; ++i) {
+                    s = s "█";
+                }
+                printf("\t%s\t%d\t%s\n", pair[2], commits, s);
+            }
+        }'
+}
+
+################################################################################
 # FUNCTIONS FOR GENERATING STATS
 
 ################################################################################
@@ -538,7 +672,6 @@ function detailedGitStats() {
     local sort_by="${_GIT_SORT_BY:-name-asc}"
     local sort_field
     local sort_order
-    local sort_command
 
     sort_field=$(echo "$sort_by" | awk -F- '{print $1}')
     sort_order=$(echo "$sort_by" | awk -F- '{print $2}')
@@ -558,70 +691,20 @@ function detailedGitStats() {
 
     echo -e "Sorting by: $sort_field ($sort_order)\n"
 
-    local sort_flags="-t'|' -k${sort_key},${sort_key}"
+    local sort_by_key="${sort_key},${sort_key}"
     if [[ "$sort_field" != "name" ]]; then
-        sort_flags="${sort_flags}n"
+        sort_by_key="${sort_by_key}n"
     fi
     if [[ "$sort_order" == "desc" ]]; then
-        sort_flags="${sort_flags}r"
+        sort_by_key="${sort_by_key}r"
     fi
-    sort_command="sort ${sort_flags}"
 
-    # 1. git log -> awk (extract data) -> sort -> awk (format output with graphs)
-    # Use --shortstat so merge commits contribute insertion/deletion/file counts.
-    git -c log.showSignature=false log ${_branch} --use-mailmap $_merges --shortstat --cc \
-        --pretty="format:commit %H%nAuthor: %aN <%aE>%nDate:   %ad%n%n%w(0,4,4)%B%n" \
-        "$_since" "$_until" $_log_options $_pathspec |
+    # git log -> extract data -> sort -> awk (format output)
+    authorStats "${_branch}" | sort -t $'\t' -k "$sort_by_key" |
     LC_ALL=C awk '
-        # This first awk script extracts raw data into a delimited format
-        /^Author:/ {
-            $1 = ""; author = $0;
-            commits[author] += 1;
-        }
-        /^Date:/ {
-            $1=""; current_date = substr($0, 2);
-            if (last[author] == "") { last[author] = current_date; }
-            first[author] = current_date;
-        }
-        /file changed|files changed/ {
-            files = 0;
-            insertions = 0;
-            deletions = 0;
-
-            split($0, stats, ",");
-            for (i in stats) {
-                value = stats[i];
-                gsub(/^ +| +$/, "", value);
-
-                if (value ~ /file changed|files changed/) {
-                    gsub(/[^0-9]/, "", value);
-                    files = value + 0;
-                } else if (value ~ /insertion/) {
-                    gsub(/[^0-9]/, "", value);
-                    insertions = value + 0;
-                } else if (value ~ /deletion/) {
-                    gsub(/[^0-9]/, "", value);
-                    deletions = value + 0;
-                }
-            }
-
-            more[author] += insertions;
-            less[author] += deletions;
-            file[author] += files;
-        }
-        END {
-            for (author in commits) {
-                lines_changed = more[author] + less[author];
-                printf "%s|%d|%d|%d|%d|%d|%s|%s\n",
-                    author, commits[author]+0, more[author]+0, less[author]+0,
-                    lines_changed, file[author]+0, first[author], last[author];
-            }
-        }' |
-    eval "$sort_command" | filter_ignored_authors | 
-    LC_ALL=C awk '
-        # This second awk script stores data, calculates totals, and then formats output with graphs
+        # Store data, calculate totals, and then format the output
         BEGIN {
-            FS = "|";
+            FS = "\t";
             total_commits = 0; total_insertions = 0; total_deletions = 0;
             total_lines = 0; total_files = 0;
             num_authors = 0; # Counter for stored authors
@@ -656,7 +739,7 @@ function detailedGitStats() {
                 current_first_commit = first_commit_arr[j];
                 current_last_commit = last_commit_arr[j];
 
-                printf "\t%s:\n", author;
+                printf "\t %s:\n", author;
 
                 # Commits graph
                 if (total_commits > 0) {
@@ -757,19 +840,21 @@ function myDailyStats() {
 
     local -r my_name="$(git config user.name)"
     local -r my_email="$(git config user.email)"
-    local -r today_start="$(date "+%Y-%m-%dT00:00:00")"
-    local -r today_end="$(date "+%Y-%m-%dT23:59:59")"
-    local -r yesterday_start="$(date -d "yesterday 00:00:00" "+%Y-%m-%dT%H:%M:%S")"
-    local -r yesterday_end="$(date -d "yesterday 23:59:59" "+%Y-%m-%dT%H:%M:%S")"
-    local -r today_date="$(date "+%Y-%m-%d")"
-    local -r yesterday_date="$(date -d "yesterday" "+%Y-%m-%d")"
+    # Match the whole name, otherwise Ann would get commits of Joann as well
+    local -r my_pattern="^$(echo "$my_name" | sed 's/[][\.*^$]/\\&/g') <"
+    local -r today_start="$($_DATE_CMD "+%Y-%m-%dT00:00:00")"
+    local -r today_end="$($_DATE_CMD "+%Y-%m-%dT23:59:59")"
+    local -r yesterday_start="$($_DATE_CMD -d "yesterday 00:00:00" "+%Y-%m-%dT%H:%M:%S")"
+    local -r yesterday_end="$($_DATE_CMD -d "yesterday 23:59:59" "+%Y-%m-%dT%H:%M:%S")"
+    local -r today_date="$($_DATE_CMD "+%Y-%m-%d")"
+    local -r yesterday_date="$($_DATE_CMD -d "yesterday" "+%Y-%m-%d")"
 
     # Current user's totals for today
-    local -r my_commits_today="$(git rev-list --count --author="$my_name" $_merges \
+    local -r my_commits_today="$(git rev-list --count --basic-regexp --author="$my_pattern" $_merges \
         --since="$today_start" --until="$today_end" HEAD)"
 
     local -r my_today_stats="$(git -c log.showSignature=false log --use-mailmap $_merges \
-        --author="$my_name" --numstat --format='' \
+        --basic-regexp --author="$my_pattern" --numstat --format='' \
         --since="$today_start" --until="$today_end" $_log_options $_pathspec \
         | LC_ALL=C awk -F'\t' '
             $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
@@ -799,7 +884,7 @@ function myDailyStats() {
     local -r today_stats="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --numstat --format='%H' --since="$today_start" --until="$today_end" \
         $_log_options $_pathspec | LC_ALL=C awk -F'\t' '
-            /^[0-9a-f]{40}$/ { commits++; next }
+            /^[0-9a-f]+$/ && length($0) >= 40 { commits++; next }
             $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
                 ins += $1;
                 del += $2;
@@ -816,7 +901,7 @@ function myDailyStats() {
     local -r yday_stats="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --numstat --format='%H' --since="$yesterday_start" --until="$yesterday_end" \
         $_log_options $_pathspec | LC_ALL=C awk -F'\t' '
-            /^[0-9a-f]{40}$/ { commits++; next }
+            /^[0-9a-f]+$/ && length($0) >= 40 { commits++; next }
             $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
                 ins += $1;
                 del += $2;
@@ -924,113 +1009,50 @@ function csvOutput() {
     #       so they can choose between JSON or CSV or possibly other formats
     #       like XML, YAML, and so on.
     # TODO: Look into allowing the user to adjust the separator value
-    local is_branch_existing=false
     local branch="${1:-}"
-    local _branch=""
 
-    # Check if requesting for a specific branch
-    if [[ -n "${branch}" ]];  then
-        # Check if branch exist
-        if [[ $(git show-ref refs/heads/"${branch}") ]] ;
-        then
-            is_branch_existing=true
-            _branch="${branch}"
-        else
-            is_branch_existing=false
-            _branch=""
-        fi
+    # Do not fall back to the current branch. The output has no room to say so,
+    # it would only look like the stats of the requested branch.
+    if [[ -n "${branch}" && -z "$(git show-ref refs/heads/"${branch}")" ]]; then
+        echo "Branch ${branch} does not exist." >&2
+        return 1
     fi
 
     printf "author,insertions,insertions_per,deletions,deletions_per,files,"
     printf "files_per,commits,commits_per,lines_changed,lines_changed_per\n"
-    git -c log.showSignature=false log ${_branch} --use-mailmap $_merges --shortstat --cc \
-        --pretty="format:commit %H%nAuthor: %aN <%aE>%nDate:   %ad%n%n%w(0,4,4)%B%n" \
-        "$_since" "$_until" $_log_options $_pathspec | filter_ignored_authors | LC_ALL=C awk '
-        function printStats(author) {
-        printf "%s,", author
-        if(more["total"] > 0) {
-            printf "%d,%.0f%%,", more[author], \
-                (more[author] / more["total"] * 100)
-        } else {
-            printf "0,0%%,"
-        }
-
-        if(less["total"] > 0) {
-            printf "%d,%.0f%%,", less[author], \
-                (less[author] / less["total"] * 100)
-        } else {
-            printf "0,0%%,"
-        }
-
-        if(file["total"] > 0) {
-            printf "%d,%.0f%%,", file[author], \
-                (file[author] / file["total"] * 100)
-        }
-
-        if(commits["total"] > 0) {
-            printf "%d,%.0f%%,", commits[author], \
-                (commits[author] / commits["total"] * 100)
-        }
-
-        if (first[author] != "") {
-            if ( ((more["total"] + less["total"]) * 100) > 0) {
-                printf "%d,", more[author] + less[author]
-                printf "%.0f%%\n", ((more[author] + less[author]) / \
-                                      (more["total"] + less["total"]) * 100)
+    authorStats "${branch}" | sort | LC_ALL=C awk -F'\t' '
+        function csvField(value) {
+            if (value ~ /[",]/) {
+                gsub(/"/, "\"\"", value);
+                value = "\"" value "\"";
             }
-        }
-        }
-
-        /^Author:/ {
-        $1 = ""
-        author = $0
-        commits[author] += 1
-        commits["total"] += 1
+            return value;
         }
 
-        /^Date:/ {
-        $1="";
-        first[author] = substr($0, 2)
-        if(last[author] == "" ) { last[author] = first[author] }
+        function percent(part, total) {
+            return total > 0 ? part / total * 100 : 0;
         }
 
-        /file changed|files changed/ {
-        files = 0
-        insertions = 0
-        deletions = 0
-
-        split($0, stats, ",")
-        for (i in stats) {
-            value = stats[i]
-            gsub(/^ +| +$/, "", value)
-
-            if (value ~ /file changed|files changed/) {
-                gsub(/[^0-9]/, "", value)
-                files = value + 0
-            } else if (value ~ /insertion/) {
-                gsub(/[^0-9]/, "", value)
-                insertions = value + 0
-            } else if (value ~ /deletion/) {
-                gsub(/[^0-9]/, "", value)
-                deletions = value + 0
-            }
-        }
-
-        more[author] += insertions
-        less[author] += deletions
-        file[author] += files
-        more["total"]  += insertions
-        less["total"]  += deletions
-        file["total"]  += files
+        NF > 1 {
+            rows[++count] = $0;
+            commits += $2;
+            more += $3;
+            less += $4;
+            lines += $5;
+            files += $6;
         }
 
         END {
-        for (author in commits) {
-            if (author != "total") {
-            printStats(author)
+            for (i = 1; i <= count; i++) {
+                split(rows[i], row, "\t");
+                printf "%s,%d,%.0f%%,%d,%.0f%%,%d,%.0f%%,%d,%.0f%%,%d,%.0f%%\n",
+                    csvField(row[1]),
+                    row[3], percent(row[3], more),
+                    row[4], percent(row[4], less),
+                    row[6], percent(row[6], files),
+                    row[2], percent(row[2], commits),
+                    row[5], percent(row[5], lines);
             }
-        }
-
         }'
 }
 
@@ -1168,18 +1190,10 @@ function contributors() {
 # OUTS: None
 ################################################################################
 function newContributors() {
+    local newDate="$1"
+
     optionPicked "New contributors since $newDate:"
-    local contributors=$(git -c log.showSignature=false log --use-mailmap $_merges \
-                             "$_since" "$_until" --format='%aE' $_log_options \
-                             $_pathspec | sort -u)
-    for c in $contributors; do
-        local firstCommit=$(git -c log.showSignature=false log --author="$c" \
-                         --reverse --use-mailmap $_merges "$_since" "$_until" \
-                         --format='%at' $_log_options $_pathspec | filter_ignored_authors | head -n 1)
-        if [[ $firstCommit -ge $($_DATE_CMD -d "$newDate" +%s) ]]; then
-           echo "$c"
-        fi
-    done
+    contributorsSince "$($_DATE_CMD -d "$newDate" +%s)"
 }
 
 ################################################################################
@@ -1204,17 +1218,7 @@ function newContributorsSinceTag() {
     fi
 
     optionPicked "New contributors since tag '$tag' ($tagDate):"
-    local contributors=$(git -c log.showSignature=false log --use-mailmap $_merges \
-                             "$_since" "$_until" --format='%aE' $_log_options \
-                             $_pathspec | sort -u)
-    for c in $contributors; do
-        local firstCommit=$(git -c log.showSignature=false log --author="$c" \
-                         --reverse --use-mailmap $_merges "$_since" "$_until" \
-                         --format='%at' $_log_options $_pathspec | filter_ignored_authors | head -n 1)
-        if [[ $firstCommit -ge $($_DATE_CMD -d "$tagDate" +%s) ]]; then
-           echo "$c"
-        fi
-    done
+    contributorsSince "$($_DATE_CMD -d "$tagDate" +%s)"
 }
 
 ################################################################################
@@ -1324,15 +1328,14 @@ function commitsByYear() {
     # Add time strings to make these a touch more robust
     for year in $(seq "$startYear" "$endYear");
     do
+        # The first and the last year may be the same one
+        __since="--since=$year-01-01 00:00:00"
+        __until="--until=$year-12-31 23:59:59"
         if [[ "$year" = "$startYear" ]]; then
             __since=$_since
-            __until="--until=$year-12-31 23:59:59"
-        elif [[ "$year" = "$endYear" ]]; then
-            __since="--since=$year-01-01 00:00:00"
+        fi
+        if [[ "$year" = "$endYear" ]]; then
             __until=$_until
-        else
-            __since="--since=$year-01-01 00:00:00"
-            __until="--until=$year-12-31 23:59:59"
         fi
         
         # Count commits directly using git rev-list instead of git log
@@ -1369,28 +1372,8 @@ function commitsByYear() {
 function commitsByMonth() {
     optionPicked "Git commits by month:"
     echo -e "\tmonth\tsum"
-    local i
-    for i in Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
-    do
-        echo -en "\t$i\t"
-        git -c log.showSignature=false shortlog -n $_merges --format='%ad %s' \
-            "$_since" "$_until" $_log_options |
-            grep -cE " \w\w\w $i [0-9]{1,2} " || continue
-    done | awk '{
-        count[$1] = $2
-        total += $2
-    }
-    END{
-        for (month in count) {
-            s="|"; 
-            if (total > 0) {
-                percent = ((count[month] / total) * 100) / 1.25; for (i = 1; i <= percent; ++i) {
-                    s=s"█"
-                }
-                printf( "\t%s\t%-0s\t%s\n", month, count[month], s ); 
-            }
-        }
-    }' | LC_TIME="en_EN.UTF-8" sort -M
+    commitsByDatePart "%m" "01:Jan 02:Feb 03:Mar 04:Apr 05:May 06:Jun \
+                            07:Jul 08:Aug 09:Sep 10:Oct 11:Nov 12:Dec"
 }
 
 ################################################################################
@@ -1400,42 +1383,15 @@ function commitsByMonth() {
 ################################################################################
 function commitsByWeekday() {
     local author="${1:-}"
-    local _author=""
 
     if [[ -z "${author}" ]]; then
         optionPicked "Git commits by weekday:"
-        _author="--author=**"
     else
         optionPicked "Git commits by weekday for author '${author}':"
-        _author="--author=${author}"
     fi
 
     echo -e "\tday\tsum"
-    local i counter=1
-    for i in Mon Tue Wed Thu Fri Sat Sun
-    do
-        echo -en "\t$counter\t$i\t"
-        git -c log.showSignature=false shortlog -n $_merges --format='%ad %s' \
-            "${_author}" "$_since" "$_until" $_log_options | grep -cE "^ * $i \w\w\w [0-9]{1,2} " || continue
-        counter=$((counter+1))
-    done | awk '{
-    }
-    NR == FNR {
-        count[$1" "$2] = $3; total += $3;
-        next
-    }
-    END{
-        for (day in count) {
-            s="|"; if (total > 0) {
-                percent = ((count[day] / total) * 100) / 1.25; 
-                for (i = 1; i <= percent; ++i) {
-                    s=s"█"
-                }
-                printf("\t%s\t%s\t%-0s\t%s\n", substr(day,0,1), substr(day,3,5), count[day], s); 
-            }
-        }
-    }' | sort -k 1 -n | awk '{$1=""}1' | awk '{$1=$1}1' \
-       | awk '{printf("\t%s\t%s\t%s\n", $1, $2, $3)}'
+    commitsByDatePart "%w" "1:Mon 2:Tue 3:Wed 4:Thu 5:Fri 6:Sat 0:Sun" "${author}"
 }
 
 ################################################################################
@@ -1445,38 +1401,21 @@ function commitsByWeekday() {
 ################################################################################
 function commitsByHour() {
     local author="${1:-}"
-    local _author=""
+    local hour
+    local hours=""
 
     if [[ -z "${author}" ]]; then
         optionPicked "Git commits by hour:"
-        _author="--author=**"
     else
         optionPicked "Git commits by hour for author '${author}':"
-        _author="--author=${author}"
     fi
     echo -e "\thour\tsum"
 
-    local i
-    for i in $(seq -w 0 23)
+    for hour in $(seq -w 0 23)
     do
-        echo -ne "\t$i\t"
-        git -c log.showSignature=false shortlog -n $_merges --format='%ad %s' \
-            "${_author}" "$_since" "$_until" $_log_options | grep -cE '[0-9] '$i':[0-9]' || continue
-    done | awk '{
-        count[$1] = $2
-        total += $2
-    }
-    END{
-        for (hour in count) {
-            s="|"; 
-            if (total > 0) {
-                percent = ((count[hour] / total) * 100) / 1.25; for (i = 1; i <= percent; ++i) {
-                    s=s"█"
-                }
-                printf( "\t%s\t%-0s\t%s\n", hour, count[hour], s ); 
-            }
-        }
-    }' | sort
+        hours="${hours} ${hour}:${hour}"
+    done
+    commitsByDatePart "%H" "${hours}" "${author}"
 }
 
 ################################################################################
@@ -1675,7 +1614,7 @@ if [[ "$#" -eq 0 ]]; then
                while [[ -z "${branch}" ]]; do
                    read -r -p "Which branch? " branch
                done
-               csvOutput "${branch}"; showMenu;;
+               csvOutput "${branch}" || true; showMenu;;
             7) json_path=""
                while [[ -z "${json_path}" ]]; do
                    echo "NOTE: This feature is in beta!"
