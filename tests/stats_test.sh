@@ -449,4 +449,19 @@ hours="$src --commits-heatmap | grep -F '| $yesterday |' | grep -o '█' | wc -l
 assert "$hours" "2"
 assert "$exclude $hours" "1"
 
+################################################################################
+# Heatmap with a merge commit: 2 normal commits at 5 and 6, the merge at 7
+################################################################################
+new_repo heatmap-merges
+commit "Ann" "ann@example.org" "${yesterday}T05:00:00Z" "first"
+git checkout -q -b side
+commit "Ann" "ann@example.org" "${yesterday}T06:00:00Z" "second"
+git checkout -q main
+GIT_AUTHOR_DATE="${yesterday}T07:00:00Z" GIT_COMMITTER_DATE="${yesterday}T07:00:00Z" \
+    git merge -q --no-ff -m "merge" side
+
+assert "$hours" "2"
+assert "_GIT_MERGE_VIEW=enable $hours" "3"
+assert "_GIT_MERGE_VIEW=exclusive $hours" "1"
+
 assert_end
