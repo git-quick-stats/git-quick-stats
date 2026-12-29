@@ -620,7 +620,7 @@ function commitsByDatePart() {
     # is no terminal, e.g. in cron or in CI.
     git -c log.showSignature=false log --use-mailmap $_merges \
         --date="format:${format}" --format='%ad' --author="${author}" \
-        "$_since" "$_until" $_log_options | awk -v labels="$labels" '
+        "$_since" "$_until" $_log_options $_pathspec | awk -v labels="$labels" '
         /^[0-9]+$/ {
             count[$0]++;
             total++;
@@ -1358,7 +1358,7 @@ function commitsByYear() {
         # Count commits directly using git rev-list instead of git log
         commit_count=$(
             git rev-list --count $_merges \
-            "$__since" "$__until" HEAD $_log_options
+            "$__since" "$__until" HEAD $_log_options $_pathspec
         )
         echo -e "\t$year\t$commit_count"
         # TODO: The bar graph can get funky when there are only a handful of
