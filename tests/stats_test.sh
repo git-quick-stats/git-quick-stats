@@ -360,4 +360,35 @@ legend="$(sed '1,/Legend/d' <<< "$heatmap" | colors | sed -e 7p -e 8p | paste -s
 assert "wc -w <<< '$used' | tr -d ' '" "11"
 assert "echo '$used'" "$legend"
 
+################################################################################
+# Commits which change only the excluded files are not in the other stats
+################################################################################
+new_repo excluded-files
+mkdir vendor
+commit "Ann" "ann@example.org" "${yesterday}T05:00:00Z" "kept yesterday"
+echo "1" > vendor/lib.txt && git add vendor
+commit "Ann" "ann@example.org" "${yesterday}T07:00:00Z" "vendor yesterday
+
+Co-authored-by: Bob <bob@example.org>" 0
+commit "Ann" "ann@example.org" "${today}T00:00:00Z" "kept today"
+echo "2" > vendor/lib.txt && git add vendor
+commit "Ann" "ann@example.org" "${today}T00:00:00Z" "vendor today" 0
+
+exclude="_GIT_PATHSPEC=':!vendor'"
+per_author="$src --commits-per-author | sed 1,2d | awk '{ print \$1, \$2, \$3 }'"
+assert "$per_author" "4 Ann 80.0%\n1 Bob 20.0%"
+assert "$exclude $per_author" "2 Ann 100.0%"
+assert "_GIT_PATHSPEC=no-such-file $per_author" ""
+
+changelogs="$src --changelogs | grep -F '(Ann)'"
+assert "$changelogs | wc -l | tr -d ' '" "4"
+assert "$exclude $changelogs" " * kept today (Ann)\n * kept yesterday (Ann)"
+
+assert "$my_commits" "2"
+assert "$exclude $my_commits" "1"
+
+hours="$src --commits-heatmap | grep -F '| $yesterday |' | grep -o '█' | wc -l | tr -d ' '"
+assert "$hours" "2"
+assert "$exclude $hours" "1"
+
 assert_end
