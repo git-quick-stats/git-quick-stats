@@ -227,7 +227,7 @@ function commitsHeatmap() {
 
         # Do not change IFS here, $_pathspec has to be split into arguments
         commits_per_hour=($(
-            git log --since="$day 00:00" --until="$day 23:59" --pretty=format:"%ci" $_pathspec 2>/dev/null |
+            git log $_merges --since="$day 00:00" --until="$day 23:59" --pretty=format:"%ci" $_pathspec 2>/dev/null |
             awk '{split($2, t, ":"); h = t[1]+0; c[h]++} END {for(i=0;i<24;i++) print c[i]+0}'
         ))
 
