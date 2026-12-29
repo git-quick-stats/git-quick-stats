@@ -75,6 +75,18 @@ LIST OPTIONS
     -Z, --commits-by-author-by-timezone
         displays a list of commits per timezone by author
 
+LINE CHANGES OPTIONS
+    -l, --lines-per-day
+        displays a graph of changed lines per day
+    -M, --lines-by-month
+        displays a graph of changed lines per month
+    -y, --lines-by-year
+        displays a graph of changed lines per year
+    -e, --lines-by-weekday
+        displays a graph of changed lines per weekday
+    -O, --lines-by-hour
+        displays a graph of changed lines per hour
+
 CALENDAR OPTIONS
     -k, --commits-calendar-by-author
         shows a calendar heatmap of commits per day-of-week per month for a given author
@@ -130,6 +142,21 @@ assert_success "$src --my-daily-stats"
 
 assert_startswith "$src --commits-by-year" "Git commits by year"
 assert_success "$src --commits-by-year"
+
+assert_startswith "$src --lines-per-day" "Changed lines per date"
+assert_success "$src --lines-per-day"
+
+assert_startswith "$src --lines-by-month" "Changed lines by month"
+assert_success "$src --lines-by-month"
+
+assert_startswith "$src --lines-by-year" "Changed lines by year"
+assert_success "$src --lines-by-year"
+
+assert_startswith "$src --lines-by-weekday" "Changed lines by weekday"
+assert_success "$src --lines-by-weekday"
+
+assert_startswith "$src --lines-by-hour" "Changed lines by hour"
+assert_success "$src --lines-by-hour"
 
 export LC_TIME=POSIX
 assert_startswith "$src --commits-by-year" "Git commits by year"

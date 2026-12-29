@@ -386,6 +386,18 @@ LIST OPTIONS
     -Z, --commits-by-author-by-timezone
         displays a list of commits per timezone by author
 
+LINE CHANGES OPTIONS
+    -l, --lines-per-day
+        displays a graph of changed lines per day
+    -M, --lines-by-month
+        displays a graph of changed lines per month
+    -y, --lines-by-year
+        displays a graph of changed lines per year
+    -e, --lines-by-weekday
+        displays a graph of changed lines per weekday
+    -O, --lines-by-hour
+        displays a graph of changed lines per hour
+
 CALENDAR OPTIONS
     -k, --commits-calendar-by-author
         shows a calendar heatmap of commits per day-of-week per month for a given author
@@ -491,9 +503,43 @@ function showMenu() {
     printf %b "\\n${TITLES} Calendar:\\n"
     printf %b "${NUMS}   24)${TEXT} Activity calendar by author\\n"
     printf %b "${NUMS}   25)${TEXT} Activity heatmap for the last $_commit_days days\\n"
+    printf %b "\\n${TITLES} Changed lines:\\n"
+    printf %b "${NUMS}   26)${TEXT} Changed lines per date, month, year, weekday or hour...\\n"
     printf %b "\\n${HELP_TXT}Please enter a menu option or ${EXIT_TXT}press Enter to exit.\\n"
     printf %b "${TEXT}> ${COLOR_NORMAL}"
     read -r opt
+}
+
+################################################################################
+# DESC: Displays the submenu with the graphs of changed lines until the user goes
+#       back. Uses the colors set by showMenu
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesMenu() {
+    local choice
+
+    while true; do
+        printf %b "\\n${TITLES} Changed lines:${COLOR_NORMAL}\\n"
+        printf %b "${NUMS}    1)${TEXT} Changed lines per date\\n"
+        printf %b "${NUMS}    2)${TEXT} Changed lines per month\\n"
+        printf %b "${NUMS}    3)${TEXT} Changed lines per year\\n"
+        printf %b "${NUMS}    4)${TEXT} Changed lines per weekday\\n"
+        printf %b "${NUMS}    5)${TEXT} Changed lines per hour\\n"
+        printf %b "\\n${HELP_TXT}Please enter a menu option or ${EXIT_TXT}press Enter to go back.\\n"
+        printf %b "${TEXT}> ${COLOR_NORMAL}"
+        read -r choice
+        clear
+        case "${choice}" in
+            1) linesPerDay;;
+            2) linesByMonth;;
+            3) linesByYear;;
+            4) linesByWeekday;;
+            5) linesByHour;;
+            "") return;;
+            *) optionPicked "Pick an option from the menu";;
+        esac
+    done
 }
 
 filter_ignored_authors() {
@@ -637,6 +683,64 @@ function commitsByDatePart() {
                     s = s "█";
                 }
                 printf("\t%s\t%d\t%s\n", pair[2], commits, s);
+            }
+        }'
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph of changed lines (insertions + deletions)
+#       grouped by a part of the date, without the ignored authors
+# ARGS: $format (required): Date format that selects the part, e.g. %H
+#       $labels (optional): Space separated value:label pairs in display order.
+#                           Default is only the values from the log, sorted
+# OUTS: None
+################################################################################
+function linesByDatePart() {
+    local format="$1"
+    local labels="${2:-}"
+
+    # Each commit has one line of stats at most. It precedes the patch, which is
+    # there if the user asks for it in the git log options.
+    git -c log.showSignature=false log --use-mailmap $_merges --shortstat --cc \
+        --date="format:${format}" --format='Commit: %ad%x09%aN <%aE>' \
+        "$_since" "$_until" $_log_options $_pathspec |
+    LC_ALL=C awk '
+        /^Commit: [0-9-]+\t/ {
+            tab = index($0, "\t");
+            part = substr($0, 9, tab - 9);
+            author = substr($0, tab + 1);
+            gsub(/\t/, " ", author);
+            expect_stats = 1;
+        }
+        expect_stats && /^ [0-9]+ files? changed/ {
+            expect_stats = 0;
+            count = split($0, stats, ",");
+            for (i = 2; i <= count; i++) {
+                value = stats[i];
+                gsub(/[^0-9]/, "", value);
+                lines[author "\t" part] += value;
+            }
+        }
+        END {
+            for (key in lines) { printf "%s\t%d\n", key, lines[key]; }
+        }' | filterIgnoredRows | sort -t $'\t' -k 2,2 |
+    LC_ALL=C awk -F'\t' -v labels="$labels" '
+        NF == 3 {
+            if (!($2 in sum)) { found = found " " $2 ":" $2; }
+            sum[$2] += $3;
+            total += $3;
+        }
+        END {
+            if (total == 0) { exit; }
+            rows = split(labels == "" ? found : labels, pairs, " ");
+            for (row = 1; row <= rows; row++) {
+                split(pairs[row], pair, ":");
+                percent = ((sum[pair[1]] / total) * 100) / 1.25;
+                s = "|";
+                for (i = 1; i <= percent; ++i) {
+                    s = s "█";
+                }
+                printf("\t%s\t%d\t%s\n", pair[2], sum[pair[1]], s);
             }
         }'
 }
@@ -1459,6 +1563,69 @@ function commitsByTimezone() {
 }
 
 ################################################################################
+# DESC: Displays a horizontal bar graph based on changed lines per date
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesPerDay() {
+    optionPicked "Changed lines per date:"
+    echo -e "\tdate\tsum"
+    linesByDatePart "%Y-%m-%d"
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph based on changed lines per month
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesByMonth() {
+    optionPicked "Changed lines by month:"
+    echo -e "\tmonth\tsum"
+    linesByDatePart "%m" "01:Jan 02:Feb 03:Mar 04:Apr 05:May 06:Jun \
+                          07:Jul 08:Aug 09:Sep 10:Oct 11:Nov 12:Dec"
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph based on changed lines per year
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesByYear() {
+    optionPicked "Changed lines by year:"
+    echo -e "\tyear\tsum"
+    linesByDatePart "%Y"
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph based on changed lines per weekday
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesByWeekday() {
+    optionPicked "Changed lines by weekday:"
+    echo -e "\tday\tsum"
+    linesByDatePart "%w" "1:Mon 2:Tue 3:Wed 4:Thu 5:Fri 6:Sat 0:Sun"
+}
+
+################################################################################
+# DESC: Displays a horizontal bar graph based on changed lines per hour
+# ARGS: None
+# OUTS: None
+################################################################################
+function linesByHour() {
+    local hour
+    local hours=""
+
+    optionPicked "Changed lines by hour:"
+    echo -e "\thour\tsum"
+    for hour in $(seq -w 0 23)
+    do
+        hours="${hours} ${hour}:${hour}"
+    done
+    linesByDatePart "%H" "${hours}"
+}
+
+################################################################################
 # FUNCTIONS FOR SUGGESTION STATS
 
 ################################################################################
@@ -1588,6 +1755,12 @@ if [[ "$#" -eq 1 ]]; then
                 read -r -p "Which author? " author
             done
             commitsByTimezone "${author}";;
+        # LINE CHANGES OPTIONS
+        -l|--lines-per-day) linesPerDay;;
+        -M|--lines-by-month) linesByMonth;;
+        -y|--lines-by-year) linesByYear;;
+        -e|--lines-by-weekday) linesByWeekday;;
+        -O|--lines-by-hour) linesByHour;;
         # CALENDAR OPTIONS
         -k|--commits-calendar-by-author)
             author="${_GIT_AUTHOR:-}"
@@ -1697,6 +1870,7 @@ if [[ "$#" -eq 0 ]]; then
                 done
                 commitsCalendarByAuthor "${author}"; showMenu;;
            25) commitsHeatmap; showMenu;;
+           26) linesMenu; showMenu;;
            q|"\n") exit;;
            *) clear; optionPicked "Pick an option from the menu"; showMenu;;
         esac
