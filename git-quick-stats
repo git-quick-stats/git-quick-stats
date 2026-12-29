@@ -225,11 +225,11 @@ function commitsHeatmap() {
             commits_per_hour[$h]=0
         done
 
-        IFS=$'\n' commits_per_hour=($(
-            git log --since="$day 00:00" --until="$day 23:59" --pretty=format:"%ci" 2>/dev/null |
+        # Do not change IFS here, $_pathspec has to be split into arguments
+        commits_per_hour=($(
+            git log --since="$day 00:00" --until="$day 23:59" --pretty=format:"%ci" $_pathspec 2>/dev/null |
             awk '{split($2, t, ":"); h = t[1]+0; c[h]++} END {for(i=0;i<24;i++) print c[i]+0}'
         ))
-        unset IFS
 
         local h
         for h in {0..23}; do
@@ -827,7 +827,7 @@ function changelogs() {
                 --use-mailmap $_merges \
                 --format=" * %s (%aN)" "${_author}" \
                 --since="$DATE 00:00:00" --until="$DATE 23:59:59" \
-                --date-order | printable)
+                --date-order $_pathspec | printable)
 
             if [[ -n "$commits" ]]; then
                 printf '\n[%s]\n' "$DATE"
@@ -860,7 +860,7 @@ function myDailyStats() {
 
     # Current user's totals for today
     local -r my_commits_today="$(git rev-list --count --basic-regexp --author="$my_pattern" $_merges \
-        --since="$today_start" --until="$today_end" HEAD)"
+        --since="$today_start" --until="$today_end" HEAD $_pathspec)"
 
     local -r my_today_stats="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --basic-regexp --author="$my_pattern" --numstat --format='' \
@@ -1247,10 +1247,10 @@ function newContributorsSinceTag() {
 function commitsPerAuthor()  {
     optionPicked "Git commits per author:"
     local authorCommits=$(git -c log.showSignature=false log --use-mailmap \
-                          $_merges "$_since" "$_until" $_log_options \
+                          $_merges "$_since" "$_until" $_log_options $_pathspec \
                           | printable | grep -i '^Author:' | cut -c9-)
     local coAuthorCommits=$(git -c log.showSignature=false log --use-mailmap \
-                            $_merges "$_since" "$_until" $_log_options \
+                            $_merges "$_since" "$_until" $_log_options $_pathspec \
                             | printable | grep -i '^    Co-Authored-by:' | cut -c21-)
 
     if [[ -z "${coAuthorCommits}" ]]; then
@@ -1260,7 +1260,7 @@ function commitsPerAuthor()  {
     fi
 
     printf '%s\n' "$allCommits" | awk '
-      { $NF=""; author[NR] = $0 }
+      NF { $NF=""; author[NR] = $0 }
       END {
         for(i in author) {
           sum[author[i]]++; name[author[i]] = author[i]; total++;
