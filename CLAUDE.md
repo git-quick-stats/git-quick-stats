@@ -44,10 +44,13 @@ Mistakes here print wrong numbers without any error.
   for the previous author.
 - Names, file names, branches and tags come from other people. Do not pass them to
   `eval`, or to a command in awk `getline` and `system`.
+- Send each text from git that is printed through `printable`, right after
+  `git log`. It replaces escape sequences for the terminal. Print the text with
+  `printf '%s\n'`, not with `echo -e`.
 - Read the log once and group it in awk, not once per author or day.
 
 Use the existing helpers: `authorStats`, `contributorsSince`,
-`commitsByDatePart`, `filterIgnoredRows`.
+`commitsByDatePart`, `filterIgnoredRows`, `printable`.
 
 ## Tests
 

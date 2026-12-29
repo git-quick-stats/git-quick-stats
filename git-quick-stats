@@ -292,6 +292,19 @@ function checkUtils() {
 }
 
 ################################################################################
+# DESC: Replaces control characters with ?, except tabs and newlines. Names and
+#       messages in a repository come from other people, an escape sequence in
+#       them could change the terminal or its clipboard. Use it for each text
+#       from git that is printed, and do not print the text with echo -e
+# ARGS: None. Reads the text from stdin
+# OUTS: Text that is safe to print
+################################################################################
+function printable() {
+    # The second range are control characters in UTF-8, e.g. another form of ESC [
+    LC_ALL=C sed $'s/[\001-\010\013-\037\177]/?/g; s/\302[\200-\237]/?/g'
+}
+
+################################################################################
 # DESC: Prints a formatted message of the selected option by the user to stdout
 # ARGS: $* (required): String to print (usually provided by other functions)
 # OUTS: None
@@ -299,7 +312,7 @@ function checkUtils() {
 function optionPicked() {
     local msg=${*:-"Error: No message passed"}
 
-    echo -e "${msg}\n"
+    printf '%s\n\n' "$msg" | printable
 }
 
 ################################################################################
@@ -527,7 +540,7 @@ function authorStats() {
     # a tag would take precedence over a branch with the same name.
     git -c log.showSignature=false log ${_branch:+"refs/heads/${_branch}"} --use-mailmap $_merges --shortstat --cc \
         --pretty="format:Author: %aN <%aE>%nDate:   %ad" \
-        "$_since" "$_until" $_log_options $_pathspec |
+        "$_since" "$_until" $_log_options $_pathspec | printable |
     LC_ALL=C awk '
         /^Author: / {
             author = substr($0, 9);
@@ -580,6 +593,7 @@ function contributorsSince() {
     # The log goes from the oldest commit, so the first row is the first commit
     git -c log.showSignature=false log --use-mailmap $_merges --reverse \
         "$_since" "$_until" --format='%aN <%aE>%x09%aE%x09%at' $_log_options $_pathspec \
+        | printable \
         | LC_ALL=C awk -F'\t' 'NF == 3 && !($1 in seen) { seen[$1] = 1; print }' \
         | filterIgnoredRows \
         | LC_ALL=C awk -F'\t' -v cutoff="$cutoff" '
@@ -807,16 +821,16 @@ function changelogs() {
         $_merges \
         --format="%cd" \
         --date=short "${_author}" "$_since" "$_until" $_log_options $_pathspec \
-        | sort -u -r | head -n $_limit \
+        | printable | sort -u -r | head -n $_limit \
         | while read DATE; do
             commits=$(git -c log.showSignature=false log \
                 --use-mailmap $_merges \
                 --format=" * %s (%aN)" "${_author}" \
                 --since="$DATE 00:00:00" --until="$DATE 23:59:59" \
-                --date-order)
+                --date-order | printable)
 
             if [[ -n "$commits" ]]; then
-                echo -e "\n[$DATE]"
+                printf '\n[%s]\n' "$DATE"
                 echo "$commits"
             else
                 echo "No commits found on $DATE"
@@ -869,7 +883,7 @@ function myDailyStats() {
     local -r my_insertions_today="$(echo "$my_today_stats" | awk -F'|' '{print $2}')"
     local -r my_deletions_today="$(echo "$my_today_stats" | awk -F'|' '{print $3}')"
 
-    echo -e "\tfor ${my_name} (${today_date}):"
+    printf '\tfor %s (%s):\n' "$my_name" "$today_date"
     echo -e "\t  commits:        ${my_commits_today}"
     echo -e "\t  files modified: ${my_files_today}"
     echo -e "\t  insertions:     ${my_insertions_today}"
@@ -930,7 +944,7 @@ function myDailyStats() {
     echo -e "\n\tmost changed files today:"
     local -r top_changed_files="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --numstat --format='' --since="$today_start" --until="$today_end" \
-        $_log_options $_pathspec | LC_ALL=C awk -F'\t' '
+        $_log_options $_pathspec | printable | LC_ALL=C awk -F'\t' '
             $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
                 files[$3] += ($1 + $2);
                 ins[$3] += $1;
@@ -954,15 +968,15 @@ function myDailyStats() {
     # First and last commit of today
     local -r first_today_commit="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --reverse --since="$today_start" --until="$today_end" \
-        --date=iso --format='%ad | %aN | %s' $_log_options $_pathspec | head -n 1)"
+        --date=iso --format='%ad | %aN | %s' $_log_options $_pathspec | head -n 1 | printable)"
     local -r last_today_commit="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --since="$today_start" --until="$today_end" \
-        --date=iso --format='%ad | %aN | %s' $_log_options $_pathspec | head -n 1)"
+        --date=iso --format='%ad | %aN | %s' $_log_options $_pathspec | head -n 1 | printable)"
 
     echo -e "\n\ttoday commit window:"
     if [[ -n "$first_today_commit" ]]; then
-        echo -e "\t  first commit: ${first_today_commit}"
-        echo -e "\t  last commit:  ${last_today_commit}"
+        printf '\t  first commit: %s\n' "$first_today_commit"
+        printf '\t  last commit:  %s\n' "$last_today_commit"
     else
         echo -e "\t  no commits found for today"
     fi
@@ -971,7 +985,7 @@ function myDailyStats() {
     echo -e "\n\tmost active users today (excluding you):"
     local -r active_users="$(git -c log.showSignature=false log --use-mailmap $_merges \
         --since="$today_start" --until="$today_end" --format='%aN|%aE' \
-        $_log_options $_pathspec | LC_ALL=C awk -F'|' -v git_name="$my_name" -v git_email="$my_email" '
+        $_log_options $_pathspec | printable | LC_ALL=C awk -F'|' -v git_name="$my_name" -v git_email="$my_email" '
             $1 != git_name && $2 != git_email {
                 key = $1 " <" $2 ">";
                 count[key]++;
@@ -1161,7 +1175,7 @@ function branchTree() {
     git -c log.showSignature=false log --use-mailmap --graph --abbrev-commit \
         "$_since" "$_until" --decorate \
         --format=format:'--+ Commit:  %h %n  | Date:    %aD (%ar) %n''  | Message: %s %d %n''  + Author:  %aN %n' \
-        --all $_log_options | head -n $((_limit*5))
+        --all $_log_options --no-color | printable | head -n $((_limit*5))
 }
 
 ################################################################################
@@ -1172,7 +1186,7 @@ function branchTree() {
 function branchesByDate() {
     optionPicked "All branches (sorted by most recent commit):"
     git for-each-ref --sort=committerdate refs/heads/ \
-        --format='[%(authordate:relative)] %(authorname) %(refname:short)' | cat -n
+        --format='[%(authordate:relative)] %(authorname) %(refname:short)' | printable | cat -n
 }
 
 ################################################################################
@@ -1183,7 +1197,7 @@ function branchesByDate() {
 function contributors() {
     optionPicked "All contributors (sorted by name):"
     git -c log.showSignature=false log --use-mailmap $_merges "$_since" "$_until" \
-        --format='%aN' $_log_options $_pathspec | filter_ignored_authors | sort -u | cat -n
+        --format='%aN' $_log_options $_pathspec | printable | filter_ignored_authors | sort -u | cat -n
 }
 
 ################################################################################
@@ -1234,18 +1248,18 @@ function commitsPerAuthor()  {
     optionPicked "Git commits per author:"
     local authorCommits=$(git -c log.showSignature=false log --use-mailmap \
                           $_merges "$_since" "$_until" $_log_options \
-                          | grep -i '^Author:' | cut -c9-)
+                          | printable | grep -i '^Author:' | cut -c9-)
     local coAuthorCommits=$(git -c log.showSignature=false log --use-mailmap \
                             $_merges "$_since" "$_until" $_log_options \
-                            | grep -i '^    Co-Authored-by:' | cut -c21-)
+                            | printable | grep -i '^    Co-Authored-by:' | cut -c21-)
 
     if [[ -z "${coAuthorCommits}" ]]; then
         allCommits="${authorCommits}"
     else
-        allCommits="${authorCommits}\n${coAuthorCommits}"
+        allCommits="${authorCommits}"$'\n'"${coAuthorCommits}"
     fi
 
-    echo -e "${allCommits}" | awk '
+    printf '%s\n' "$allCommits" | awk '
       { $NF=""; author[NR] = $0 }
       END {
         for(i in author) {
@@ -1266,7 +1280,7 @@ function commitsPerAuthor()  {
 function commitsPerDay() {
     optionPicked "Git commits per date:";
     git -c log.showSignature=false log --use-mailmap $_merges "$_since" "$_until" \
-        --date=short --format='%ad' $_log_options $_pathspec | sort | uniq -c
+        --date=short --format='%ad' $_log_options $_pathspec | printable | sort | uniq -c
 }
 
 ################################################################################
@@ -1441,7 +1455,7 @@ function commitsByTimezone() {
     echo -e "Commits\tTimeZone"
     git -c log.showSignature=false log $_merges --format='%ad %s' \
         "${_author}" "$_since" "$_until" --date=iso $_log_options $_pathspec \
-        | cut -d " " -f 3 | grep -v -e '^[[:space:]]*$' | sort -n | uniq -c
+        | printable | cut -d " " -f 3 | grep -v -e '^[[:space:]]*$' | sort -n | uniq -c
 }
 
 ################################################################################
@@ -1455,7 +1469,7 @@ function commitsByTimezone() {
 function suggestReviewers() {
     optionPicked "Suggested code reviewers (based on git history):"
     git -c log.showSignature=false log --use-mailmap $_merges "$_since" "$_until" \
-        --pretty=%aN $_log_options $_pathspec | head -n 100 | sort | uniq -c \
+        --pretty=%aN $_log_options $_pathspec | head -n 100 | printable | sort | uniq -c \
         | filter_ignored_authors | sort -nr | LC_ALL=C awk '
     { args[NR] = $0; }
     END {
